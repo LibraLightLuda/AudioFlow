@@ -177,4 +177,17 @@ class CatalogTest {
                 "http=${connection.code}, type=$type")
         }
     }
+
+    @Test fun liveOriginalVideoReturnsPlayableMediaBytes() {
+        assumeTrue(System.getenv("AUDIOFLOW_LIVE") == "1")
+        val streams = YoutubeCatalog.resolveOriginalVideo(System.getenv("AUDIOFLOW_VIDEO") ?: "jNQXAC9IVRw")
+        for (url in listOfNotNull(streams.video, streams.audio)) {
+            val request = okhttp3.Request.Builder().url(url).header("Range", "bytes=0-4095").build()
+            PrivateNetwork.stream.newCall(request).execute().use { response ->
+                assertTrue("HTTP ${response.code}", response.code in setOf(200, 206))
+                assertTrue(response.header("Content-Type").orEmpty().substringBefore('/') in setOf("audio", "video", "application"))
+                assertEquals(16, checkNotNull(response.body).byteStream().readNBytes(16).size)
+            }
+        }
+    }
 }

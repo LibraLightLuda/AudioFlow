@@ -2,9 +2,10 @@
 
 package app.audioflow
 
-import android.app.Activity
 import android.content.Context
 import android.view.LayoutInflater
+import android.view.View
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -14,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -57,12 +59,13 @@ private fun newOriginalVideoPlayer(context: Context): ExoPlayer = ExoPlayer.Buil
 
 @Composable
 internal fun OriginalVideoScreen(
-    activity: Activity, id: String, title: String, initialPosition: Long, speed: Float, initiallyPlaying: Boolean,
+    activity: ComponentActivity, id: String, title: String, initialPosition: Long, speed: Float, initiallyPlaying: Boolean,
     load: suspend (String) -> MediaSource = ::originalVideoSource,
     close: (position: Long, resume: Boolean) -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val player = remember(id) { newOriginalVideoPlayer(activity).apply { setPlaybackSpeed(speed) } }
+    val pip = rememberVideoPictureInPicture(activity, player)
     var position by rememberSaveable { mutableLongStateOf(initialPosition) }
     var resumeVideo by rememberSaveable { mutableStateOf(initiallyPlaying) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -70,6 +73,7 @@ internal fun OriginalVideoScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var keepScreenOn by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(false) }
 
     fun exit() {
         val started = player.mediaItemCount > 0
@@ -79,7 +83,7 @@ internal fun OriginalVideoScreen(
         close(position, resume)
     }
 
-    BackHandler { if (fullscreen) fullscreen = false else exit() }
+    BackHandler(enabled = !pip.active) { if (fullscreen) fullscreen = false else exit() }
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
             override fun onPlayerError(failure: PlaybackException) {
@@ -93,10 +97,14 @@ internal fun OriginalVideoScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 if (player.mediaItemCount > 0) position = player.currentPosition.coerceAtLeast(0)
+            }
+            // A visible PiP activity is paused, but it is still started.
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (player.mediaItemCount > 0) position = player.currentPosition.coerceAtLeast(0)
                 resumeVideo = false
                 player.pause()
+                player.stop()
             }
-            if (event == Lifecycle.Event.ON_STOP) player.stop()
         }
         player.addListener(listener)
         lifecycle.addObserver(observer)
@@ -106,7 +114,7 @@ internal fun OriginalVideoScreen(
             player.release()
         }
     }
-    if (fullscreen) DisposableEffect(activity) {
+    if (fullscreen && !pip.active) DisposableEffect(activity) {
         val insets = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         val previous = insets.systemBarsBehavior
         insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -133,17 +141,23 @@ internal fun OriginalVideoScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        if (!fullscreen) {
+    val windowInsets = if (pip.active) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+    Column(Modifier.fillMaxSize().background(Color.Black).then(windowInsets)) {
+        if (!fullscreen && !pip.active) {
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = ::exit) { Text("오디오로") }
                 Text(title, Modifier.weight(1f).padding(end = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (pip.available) PiPButton(pip::open)
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             AndroidView(
-                factory = { LayoutInflater.from(it).inflate(R.layout.original_video, null, false) as PlayerView },
+                factory = {
+                    (LayoutInflater.from(it).inflate(R.layout.original_video, null, false) as PlayerView).apply {
+                        setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { controlsVisible = it == View.VISIBLE })
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
                 onRelease = { it.player = null; it.keepScreenOn = false },
                 update = { view ->
@@ -153,11 +167,14 @@ internal fun OriginalVideoScreen(
                     view.setFullscreenButtonClickListener { fullscreen = it }
                     view.setFullscreenButtonState(fullscreen)
                     view.keepScreenOn = keepScreenOn
-                    view.useController = !loading && error == null
+                    view.useController = !pip.active && !loading && error == null
                 },
             )
-            if (loading) CircularProgressIndicator(Modifier.size(38.dp))
-            error?.let { problem ->
+            if (fullscreen && !pip.active && pip.available && controlsVisible) {
+                Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { PiPButton(pip::open) }
+            }
+            if (loading && !pip.active) CircularProgressIndicator(Modifier.size(38.dp))
+            error?.takeUnless { pip.active }?.let { problem ->
                 Column(Modifier.fillMaxWidth().padding(24.dp).background(MaterialTheme.colorScheme.surface).padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(problem)
@@ -172,5 +189,12 @@ internal fun OriginalVideoScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PiPButton(open: () -> Unit) {
+    FilledTonalIconButton(onClick = open) {
+        Icon(painterResource(R.drawable.ic_picture_in_picture), "작은 창으로 재생")
     }
 }

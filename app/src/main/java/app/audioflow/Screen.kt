@@ -107,6 +107,11 @@ internal fun AudioFlowScreen(
     var shelf by rememberSaveable { mutableStateOf(Shelf.Favorite) }
     var playlistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var playerOpen by rememberSaveable { mutableStateOf(false) }
+    var videoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var videoTitle by rememberSaveable { mutableStateOf("") }
+    var videoStart by rememberSaveable { mutableLongStateOf(0L) }
+    var videoSpeed by rememberSaveable { mutableFloatStateOf(1f) }
+    var videoPlaying by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var soundOpen by rememberSaveable { mutableStateOf(false) }
     var releaseNotesOpen by rememberSaveable { mutableStateOf(false) }
@@ -147,14 +152,26 @@ internal fun AudioFlowScreen(
         playbackModel.bind(controller)
         onDispose { playbackModel.bind(null); playRequest?.cancel() }
     }
+    DisposableEffect(controller, videoId) {
+        val remote = controller
+        val id = videoId
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (player.playWhenReady || player.currentMediaItem?.mediaId != id) videoId = null
+            }
+        }
+        if (id != null) remote?.addListener(listener)
+        onDispose { if (id != null) remote?.removeListener(listener) }
+    }
     LaunchedEffect(shareCount) {
         if (shareCount > 0) {
+            videoId = null
             page = Page.Home
             playerOpen = false
             queueOpen = false
         }
     }
-    BackHandler(playerOpen || playlistId != null || (page == Page.Home && (search.canGoBack || search.query.isNotBlank()))) {
+    BackHandler(videoId == null && (playerOpen || playlistId != null || (page == Page.Home && (search.canGoBack || search.query.isNotBlank())))) {
         when {
             queueOpen -> queueOpen = false
             playerOpen -> playerOpen = false
@@ -274,8 +291,20 @@ internal fun AudioFlowScreen(
     val colors = remember(colorTheme, dark) { audioFlowColors(colorTheme, dark) }
     MaterialTheme(colorScheme = colors) {
         MusicExportControls(exportTracks) { exportTracks = null }
-        StartupUpdateNotice(snackbar,!releaseNotesOpen) { settingsStart="앱 업데이트"; page=Page.Settings; playerOpen=false }
-        Scaffold(
+        StartupUpdateNotice(snackbar,!releaseNotesOpen) { videoId=null; settingsStart="앱 업데이트"; page=Page.Settings; playerOpen=false }
+        val watching = videoId
+        if (watching != null) key(watching) {
+            OriginalVideoScreen(activity, watching, videoTitle, videoStart, videoSpeed, videoPlaying) { position, resume ->
+                videoId = null
+                controller?.takeIf { it.currentMediaItem?.mediaId == watching && !it.playWhenReady }?.let { remote ->
+                    remote.seekTo(position)
+                    if (resume && remote.playerError == null) {
+                        if (remote.playbackState == Player.STATE_IDLE) remote.prepare()
+                        remote.play()
+                    }
+                }
+            }
+        } else Scaffold(
             containerColor = MaterialTheme.colorScheme.surface,
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
@@ -311,7 +340,17 @@ internal fun AudioFlowScreen(
                     modifier, playback, controller, deadline, favoriteIds, callbacks,
                     queueOpen, { queueOpen = it }, { playerOpen = false; queueOpen = false },
                     { saveQueue = playback.queue }, autoplayTrack?.takeIf { it.first == playback.current?.id }?.second,
-                    radio, ::startRadio, ::stopRadio, { soundOpen = true },
+                    radio, ::startRadio, ::stopRadio, { soundOpen = true }, { track ->
+                        controller?.takeIf { it.currentMediaItem?.mediaId == track.id }?.let { remote ->
+                            playRequest?.cancel()
+                            videoStart = remote.currentPosition.coerceAtLeast(0)
+                            videoSpeed = remote.playbackParameters.speed
+                            videoTitle = track.title
+                            videoPlaying = remote.playWhenReady && remote.playerError == null
+                            remote.pause()
+                            videoId = track.id
+                        }
+                    },
                 )
                 page == Page.Home -> HomeScreen(modifier, search, history.map { it.track },
                     callbacks, { tracks,index,save -> play(tracks,index,save) }, ::removeHistory, ::importPlaylist, importing, connectionError, connect,
@@ -923,7 +962,7 @@ private fun PlayerScreen(
     modifier: Modifier, state: PlaybackUi, controller: MediaController?, deadline: Long,
     favorites: Set<String>, actions: TrackActions, showQueue: Boolean, setQueue: (Boolean) -> Unit, close: () -> Unit,
     saveQueue: () -> Unit, autoplayReason: String?, radio: RadioUi, startRadio: () -> Unit, stopRadio: () -> Unit,
-    openSound: () -> Unit,
+    openSound: () -> Unit, openVideo: (Track) -> Unit,
 ) {
     val current = state.current
     val context = LocalContext.current
@@ -1053,7 +1092,17 @@ private fun PlayerScreen(
         } else if (current == null) item { EmptyState("트랙을 선택하면 여기에 표시돼요.") }
         else item {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Artwork(current, Modifier.widthIn(max = 550.dp).fillMaxWidth().aspectRatio(16f / 9f))
+                Box(Modifier.widthIn(max = 550.dp).fillMaxWidth().aspectRatio(16f / 9f)) {
+                    Artwork(current, Modifier.matchParentSize())
+                    FilledTonalButton(
+                        onClick = { openVideo(current) }, enabled = controller != null,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                    ) {
+                        Icon(Icons.Default.PlayArrow, null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("원본 영상")
+                    }
+                }
                 Spacer(Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

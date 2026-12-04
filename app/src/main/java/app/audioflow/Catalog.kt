@@ -31,11 +31,14 @@ import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.ContentAvailability
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
+import org.schabi.newpipe.extractor.stream.StreamExtractor
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 data class Track(
     val id: String,
@@ -126,6 +129,7 @@ data class CatalogResult(
     val shortIds: Set<String> = emptySet(),
 )
 data class ResolvedTrack(val track: Track, val url: String, val audioOnly: Boolean, val formatKey: String)
+internal data class OriginalVideoStreams(val video: String, val audio: String? = null)
 data class Captions(val language: String, val bytes: ByteArray)
 class CatalogException(message: String) : IOException(message)
 class CatalogHttpException(val status: Int) : IOException("HTTP $status")
@@ -319,29 +323,18 @@ object YoutubeCatalog : Catalog {
         synchronized(streams) {
             streams[cacheKey]?.takeIf { it.second > System.currentTimeMillis() }?.let { return it.first }
         }
-        val extractor = video(videoId)
-        if (extractor.ageLimit > 0) throw CatalogException("연령 확인이 필요한 콘텐츠는 재생할 수 없어요.")
-        val availability = extractor.contentAvailability
-        if (availability !in setOf(ContentAvailability.AVAILABLE, ContentAvailability.UNKNOWN)) {
-            throw CatalogException("현재 공개 재생이 가능한 콘텐츠만 지원해요.")
-        }
-        if (extractor.streamType != StreamType.VIDEO_STREAM) {
-            throw CatalogException("현재 라이브 방송이나 공개 예정 영상은 지원하지 않아요.")
-        }
+        val extractor = playableVideo(videoId)
         val availableAudio = extractor.audioStreams.filter { it.isProgressive() }
-        val audioCandidates = availableAudio.filter { it.audioTrackType?.name == "ORIGINAL" }.ifEmpty { availableAudio }
-        val preferred = audioCandidates.filter { it.averageBitrate <= activeQuality.maxKbps }
-        val audio = (preferred.ifEmpty { audioCandidates.sortedBy { it.averageBitrate }.take(1) })
-            .maxWithOrNull(compareBy({ it.audioTrackType?.name == "ORIGINAL" }, { it.averageBitrate }))
+        val audio = selectAudio(availableAudio)
         val selected = audio ?: extractor.videoStreams.filter { options.allowVideo && it.isProgressive() }
             .minByOrNull { it.itagItem?.height ?: Int.MAX_VALUE }
-        fun Stream.key() = "$id:${(this as? org.schabi.newpipe.extractor.stream.AudioStream)?.audioTrackId.orEmpty()}"
+        fun Stream.key() = "$id:${(this as? AudioStream)?.audioTrackId.orEmpty()}"
         val stream = if (formatKey == null) selected ?: throw CatalogException("지원되는 공개 오디오 스트림을 찾지 못했어요.") else (availableAudio + extractor.videoStreams.filter { it.isProgressive() })
             .firstOrNull { it.key() == formatKey } ?: throw CatalogException("재생 중 오디오 형식이 변경됐어요. 곡을 다시 선택해 주세요.")
         val track = Track(videoId, extractor.name, extractor.uploaderName,
             extractor.thumbnails.maxByOrNull { it.width }?.url.orEmpty(), extractor.length,
             (YoutubeLink.fromText(extractor.uploaderUrl) as? YoutubeLink.Channel)?.url.orEmpty())
-        val resolved = ResolvedTrack(track, stream.content, stream is org.schabi.newpipe.extractor.stream.AudioStream, stream.key())
+        val resolved = ResolvedTrack(track, stream.content, stream is AudioStream, stream.key())
         val now = System.currentTimeMillis()
         val expires = okhttp3.HttpUrl.Companion.run { resolved.url.toHttpUrlOrNull() }
             ?.queryParameter("expire")?.toLongOrNull()?.takeIf { it in 1..(Long.MAX_VALUE / 1000) }
@@ -351,6 +344,38 @@ object YoutubeCatalog : Catalog {
             if (streams.size > 16) streams.remove(streams.keys.first())
         }
         return resolved
+    }
+
+    internal fun resolveOriginalVideo(id: String): OriginalVideoStreams {
+        val extractor = playableVideo(id)
+        fun best(streams: List<VideoStream>) = streams
+            .filter { it.format == MediaFormat.MPEG_4 && it.itagItem?.height in 1..720 && it.isProgressive() }
+            .maxByOrNull { it.itagItem?.height ?: 0 }
+        best(extractor.videoStreams)?.let { return OriginalVideoStreams(it.content) }
+        val picture = best(extractor.videoOnlyStreams)
+        val audio = selectAudio(extractor.audioStreams.filter { it.isProgressive() })
+        if (picture == null || audio == null) throw CatalogException("이 영상에서 지원되는 공개 영상 스트림을 찾지 못했어요.")
+        return OriginalVideoStreams(picture.content, audio.content)
+    }
+
+    private fun playableVideo(videoId: String): StreamExtractor {
+        val extractor = video(videoId)
+        if (extractor.ageLimit > 0) throw CatalogException("연령 확인이 필요한 콘텐츠는 재생할 수 없어요.")
+        val availability = extractor.contentAvailability
+        if (availability !in setOf(ContentAvailability.AVAILABLE, ContentAvailability.UNKNOWN)) {
+            throw CatalogException("현재 공개 재생이 가능한 콘텐츠만 지원해요.")
+        }
+        if (extractor.streamType != StreamType.VIDEO_STREAM) {
+            throw CatalogException("현재 라이브 방송이나 공개 예정 영상은 지원하지 않아요.")
+        }
+        return extractor
+    }
+
+    private fun selectAudio(availableAudio: List<AudioStream>): AudioStream? {
+        val audioCandidates = availableAudio.filter { it.audioTrackType?.name == "ORIGINAL" }.ifEmpty { availableAudio }
+        val preferred = audioCandidates.filter { it.averageBitrate <= activeQuality.maxKbps }
+        return (preferred.ifEmpty { audioCandidates.sortedBy { it.averageBitrate }.take(1) })
+            .maxWithOrNull(compareBy({ it.audioTrackType?.name == "ORIGINAL" }, { it.averageBitrate }))
     }
 
     internal fun forgetStream(id: String) { synchronized(streams) { streams.keys.removeAll { it.startsWith("$id:") } } }

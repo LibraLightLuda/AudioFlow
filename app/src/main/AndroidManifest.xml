@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <application android:name=".AudioFlowApp" android:label="AudioFlow" android:icon="@drawable/ic_audioflow"
+    <application android:name=".AudioFlowApp" android:label="AudioFlow" android:icon="@mipmap/ic_launcher"
         android:allowBackup="false" android:dataExtractionRules="@xml/device_storage"
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="false" android:theme="@style/AppTheme"

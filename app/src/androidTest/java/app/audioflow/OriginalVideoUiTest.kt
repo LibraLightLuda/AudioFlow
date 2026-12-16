@@ -160,7 +160,10 @@ class OriginalVideoUiTest {
             ui.onNodeWithText("오디오로").assertExists()
             ui.runOnIdle {
                 val player = checkNotNull(playerView()?.player)
-                assertEquals(pausedAt, player.currentPosition)
+                assertFalse(player.playWhenReady)
+                // The playback thread may finish processing the pause after playWhenReady changes.
+                assertTrue("Expected position near ${pausedAt}ms, got ${player.currentPosition}ms",
+                    kotlin.math.abs(player.currentPosition - pausedAt) <= 100)
                 player.play()
             }
             shell("input keyevent KEYCODE_HOME")

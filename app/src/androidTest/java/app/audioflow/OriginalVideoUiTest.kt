@@ -39,19 +39,33 @@ class OriginalVideoUiTest {
     @Test fun renderedVideoSeeksAndReturnsFromFullscreenWithPosition() {
         val activity = ui.activity
         val clip = File.createTempFile("video-controls-", ".mp4", activity.cacheDir)
+        val hd = File.createTempFile("video-hd-", ".mp4", activity.cacheDir)
+        val prefs = VideoPreferences(activity)
+        val previousMaximum = prefs.maximum
+        val previousRotate = prefs.rotate
+        val previousOrientation = ui.runOnUiThread { activity.requestedOrientation }
         // Generated solid color and sine tone to exercise Android decoding without a network dependency.
         InstrumentationRegistry.getInstrumentation().context.assets.open("video-controls.mp4").use { input ->
             clip.outputStream().use { input.copyTo(it) }
         }
         try {
+            InstrumentationRegistry.getInstrumentation().context.assets.open("video-hd.mp4").use { input ->
+                hd.outputStream().use { input.copyTo(it) }
+            }
+            prefs.maximum = true
+            prefs.rotate = true
             var result: Pair<Long, Boolean>? = null
             ui.runOnUiThread {
                 assertTrue(activity.applicationInfo.loadIcon(activity.packageManager) is AdaptiveIconDrawable)
                 activity.setContent {
                     MaterialTheme {
                         OriginalVideoScreen(activity, "test", "영상 조작 검사", 3000, 1f, false, load = {
-                            ProgressiveMediaSource.Factory(DefaultDataSource.Factory(activity))
-                                .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(clip)))
+                            listOf(90 to clip, 1080 to hd).map { (quality, file) ->
+                                VideoChoice(quality) {
+                                    ProgressiveMediaSource.Factory(DefaultDataSource.Factory(activity))
+                                        .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(file)))
+                                }
+                            }
                         }) { position, resume -> result = position to resume }
                     }
                 }
@@ -65,6 +79,14 @@ class OriginalVideoUiTest {
                     view?.player?.playbackState == Player.STATE_READY && Color.blue(pixel) > 140 && Color.red(pixel) < 90
                 }
             }
+            ui.onNodeWithText("1080p ▾").assertExists()
+            ui.onNodeWithContentDescription("영상 화질").performClick()
+            ui.onNodeWithText("90p").performClick()
+            ui.waitUntil(15_000) { ui.runOnUiThread {
+                val player = playerView()?.player
+                player?.playbackState == Player.STATE_READY && player.videoSize.height == 90
+            } }
+            assertTrue(VideoPreferences(activity).maximum)
             ui.runOnIdle {
                 val view = checkNotNull(playerView())
                 val player = checkNotNull(view.player)
@@ -75,11 +97,23 @@ class OriginalVideoUiTest {
                 assertEquals(13000, player.currentPosition)
                 assertTrue(view.findViewById<View>(androidx.media3.ui.R.id.exo_fullscreen).performClick())
             }
+            ui.waitUntil(10_000) { ui.runOnUiThread {
+                activity.requestedOrientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE &&
+                    activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            } }
             ui.onNodeWithText("오디오로").assertDoesNotExist()
+            ui.onNodeWithText("화면 채우기").performClick()
+            ui.onNodeWithText("화면 맞춤").assertExists()
             ui.runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
             ui.onNodeWithText("오디오로").assertExists().performClick()
-            ui.runOnIdle { assertEquals(13000L to false, result) }
+            ui.runOnIdle {
+                assertEquals(previousOrientation, activity.requestedOrientation)
+                assertEquals(13000L to false, result)
+            }
         } finally {
+            prefs.maximum = previousMaximum
+            prefs.rotate = previousRotate
+            hd.delete()
             clip.delete()
         }
     }
@@ -96,8 +130,10 @@ class OriginalVideoUiTest {
                 activity.setContent {
                     MaterialTheme {
                         OriginalVideoScreen(activity, "pip-test", "작은 창 검사", 3000, 0.5f, false, load = {
-                            ProgressiveMediaSource.Factory(DefaultDataSource.Factory(activity))
-                                .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(clip)))
+                            listOf(VideoChoice(90) {
+                                ProgressiveMediaSource.Factory(DefaultDataSource.Factory(activity))
+                                    .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(clip)))
+                            })
                         }) { _, _ -> }
                     }
                 }

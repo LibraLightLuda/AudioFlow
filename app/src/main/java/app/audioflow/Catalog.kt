@@ -129,7 +129,11 @@ data class CatalogResult(
     val shortIds: Set<String> = emptySet(),
 )
 data class ResolvedTrack(val track: Track, val url: String, val audioOnly: Boolean, val formatKey: String)
-internal data class OriginalVideoStreams(val video: String, val audio: String? = null)
+internal data class OriginalVideoStreams(
+    val video: String, val audio: String?, val width: Int, val height: Int, val codec: String, val fps: Int,
+) {
+    val resolution = if (width > 0) minOf(width, height) else height
+}
 data class Captions(val language: String, val bytes: ByteArray)
 class CatalogException(message: String) : IOException(message)
 class CatalogHttpException(val status: Int) : IOException("HTTP $status")
@@ -346,16 +350,19 @@ object YoutubeCatalog : Catalog {
         return resolved
     }
 
-    internal fun resolveOriginalVideo(id: String): OriginalVideoStreams {
+    internal fun resolveOriginalVideo(id: String): List<OriginalVideoStreams> {
         val extractor = playableVideo(id)
-        fun best(streams: List<VideoStream>) = streams
-            .filter { it.format == MediaFormat.MPEG_4 && it.itagItem?.height in 1..720 && it.isProgressive() }
-            .maxByOrNull { it.itagItem?.height ?: 0 }
-        best(extractor.videoStreams)?.let { return OriginalVideoStreams(it.content) }
-        val picture = best(extractor.videoOnlyStreams)
+        fun VideoStream.variant(audio: String?): OriginalVideoStreams? {
+            if (format !in setOf(MediaFormat.MPEG_4, MediaFormat.WEBM) || !isProgressive()) return null
+            val info = itagItem ?: return null
+            if (info.height <= 0) return null
+            return OriginalVideoStreams(content, audio, info.width, info.height, info.codec.orEmpty(), info.getFps())
+        }
+        val variants = extractor.videoStreams.mapNotNull { it.variant(null) }.toMutableList()
         val audio = selectAudio(extractor.audioStreams.filter { it.isProgressive() })
-        if (picture == null || audio == null) throw CatalogException("이 영상에서 지원되는 공개 영상 스트림을 찾지 못했어요.")
-        return OriginalVideoStreams(picture.content, audio.content)
+        if (audio != null) variants += extractor.videoOnlyStreams.mapNotNull { it.variant(audio.content) }
+        if (variants.isEmpty()) throw CatalogException("이 영상에서 지원되는 공개 영상 스트림을 찾지 못했어요.")
+        return variants
     }
 
     private fun playableVideo(videoId: String): StreamExtractor {

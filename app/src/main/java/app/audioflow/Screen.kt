@@ -1257,12 +1257,14 @@ private fun SettingsScreen(
         }
         if (section == "설정") {
             run { SettingsRow("재생", "배속 · 반복 · 취침 타이머 · 이어 재생") { section = "재생" } }
+            run { SettingsRow("원본 영상", "자동 · 최고 화질 · 전체화면 회전") { section = "원본 영상" } }
             run { SettingsRow("음향 설정", "이퀄라이저 · 공간 음향 · 프리셋", openSound) }
             run { SettingsRow("화면과 색 테마", "${colorTheme.title} · ${if (dark) "다크 모드" else "라이트 모드"}") { section = "화면과 색 테마" } }
             run { SettingsRow("기기 저장", "라이브러리 백업 · 복원 · 재생 기록") { section = "기기 저장" } }
             run { SettingsRow("음악 파일 저장", "완청 자동 저장 · 저장 결과 · 파일 중복 정리") { section="음악 파일 저장" } }
             run { SettingsRow("앱 업데이트", "최신 버전과 개선사항 확인") { section = "앱 업데이트" } }
         }
+        if (section == "원본 영상") VideoSettings()
         if (section == "재생") run {
             PlaybackOptions(controller, playback, deadline, radioActive)
             ListeningSettings(store, controller, playback.playing || playback.buffering)

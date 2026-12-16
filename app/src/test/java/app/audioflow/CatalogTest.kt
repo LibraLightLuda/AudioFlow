@@ -180,8 +180,14 @@ class CatalogTest {
 
     @Test fun liveOriginalVideoReturnsPlayableMediaBytes() {
         assumeTrue(System.getenv("AUDIOFLOW_LIVE") == "1")
-        val streams = YoutubeCatalog.resolveOriginalVideo(System.getenv("AUDIOFLOW_VIDEO") ?: "jNQXAC9IVRw")
-        for (url in listOfNotNull(streams.video, streams.audio)) {
+        val variants = YoutubeCatalog.resolveOriginalVideo(System.getenv("AUDIOFLOW_VIDEO") ?: "aqz-KE-bpKQ")
+        val streams = rankedVariants(variants).first()
+        println("Available resolutions: " + variants.map { it.resolution }.distinct().sorted())
+        println("Highest: ${streams.width}x${streams.height} ${streams.codec} separateAudio=${streams.audio != null}")
+        if (System.getenv("AUDIOFLOW_VIDEO") == null) assertTrue("No HD video", streams.resolution >= 1080)
+        val fullHd = rankedVariants(variants).firstOrNull { it.resolution == 1080 }
+        if (System.getenv("AUDIOFLOW_VIDEO") == null) assertNotNull(fullHd)
+        for (url in listOfNotNull(streams.video, streams.audio, fullHd?.video, fullHd?.audio).distinct()) {
             val request = okhttp3.Request.Builder().url(url).header("Range", "bytes=0-4095").build()
             PrivateNetwork.stream.newCall(request).execute().use { response ->
                 assertTrue("HTTP ${response.code}", response.code in setOf(200, 206))
